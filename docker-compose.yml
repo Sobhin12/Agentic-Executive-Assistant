@@ -1,0 +1,27 @@
+services:
+  api:
+    build: .
+    container_name: exec-assistant-api
+    env_file:
+      - .env
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./data:/app/data
+      - ./logs:/app/logs
+    restart: unless-stopped
+
+  streamlit:
+    build: .
+    container_name: exec-assistant-ui
+    command: ["streamlit", "run", "streamlit_app.py", "--server.address=0.0.0.0", "--server.port=8501"]
+    env_file:
+      - .env
+    environment:
+      # Talk to the "api" service by its Compose service name, not localhost
+      - API_BASE_URL=http://api:8000
+    ports:
+      - "8501:8501"
+    depends_on:
+      - api
+    restart: unless-stopped
