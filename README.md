@@ -10,6 +10,15 @@ Built with:
 - **Calendar/Email**: local JSON mock backends by default, or real Google
   Calendar/Gmail if you set up OAuth credentials
 
+## Two ways to interact
+
+1. **Streamlit web UI** (`streamlit_app.py`) — recommended. Mic input via
+   your browser (no server-side audio setup needed), voice replies play
+   back automatically in the browser, calendar sidebar, and confirmations
+   are actual **Yes / No buttons** instead of typed keywords.
+2. **CLI** (`main.py`) — text mode or native push-to-talk voice mode
+   (requires local mic/speaker access, best run outside Docker).
+
 ## Features
 
 1. **Schedule meetings by voice**, with automatic conflict detection
@@ -51,7 +60,8 @@ only on a clear "yes" does the tool actually run. See `src/agent.py` and
 
 ```
 .
-├── main.py                  # entry point (text mode or voice mode)
+├── streamlit_app.py          # web UI — mic input + voice playback in browser (recommended)
+├── main.py                  # CLI entry point (text mode or native push-to-talk voice mode)
 ├── src/
 │   ├── agent.py              # core agent loop + confirmation routing
 │   ├── confirmation.py       # yes/no/unclear gate logic
@@ -91,43 +101,49 @@ extra setup — this is the fastest way to try everything end to end,
 including conflict detection (a couple of sample events are seeded on
 first run).
 
-### 3a. Run natively (recommended for voice mode — needs mic/speaker access)
+### 3a. Run the Streamlit UI (recommended)
 ```bash
 python -m venv venv
 source venv/bin/activate        # Windows: venv\Scripts\activate
 pip install -r requirements.txt
+streamlit run streamlit_app.py
+```
+Opens at `http://localhost:8501`. Mic capture and audio playback both
+happen in the browser (via `st.audio_input` and `st.audio(autoplay=True)`),
+so there's no server-side audio device dependency at all — this is what
+makes it work cleanly in Docker too, unlike the CLI's push-to-talk mode.
+
+Note: browsers block audio autoplay until you've interacted with the page
+at least once — if the very first reply doesn't play automatically, click
+anywhere on the page first; every reply after that autoplays normally.
+
+### 3b. Run the CLI
+```bash
 python main.py
 ```
-Set `VOICE_MODE=push_to_talk` in `.env` for real mic/speaker I/O, or leave
-it as `text` to type requests and read responses (useful for fast iteration).
+Set `VOICE_MODE=push_to_talk` in `.env` for native mic/speaker I/O (best
+run outside Docker), or leave it as `text` to type and read responses.
 
-### 3b. Run with Docker
+### 3c. Run with Docker
 Since everything here is API calls (Groq, Deepgram, Google) with no local
-model weights, the container itself is tiny and there's nothing to bake in
-besides code and Python deps — this is a clean fit for containerizing.
+model weights, the container itself is tiny — this is a clean fit for
+containerizing.
 
 ```bash
 docker compose up --build
 ```
+Opens the Streamlit UI at `http://localhost:8501`. `data/` and `logs/` are
+mounted as volumes so your mock calendar/emails and logs persist across
+container restarts. Because the Streamlit UI handles mic/audio in the
+browser, no `--device` audio passthrough is needed — this is the easiest
+path to voice I/O in Docker.
 
-By default the container runs in **text mode** (`VOICE_MODE=text` in
-`.env`) because Docker doesn't have mic/speaker access unless you pass audio
-devices through explicitly. `data/` and `logs/` are mounted as volumes so
-your mock calendar/emails and logs persist across container restarts.
-
-**To use voice mode inside Docker (Linux host only)**, pass through the
-host's audio devices:
+To use the CLI inside the container instead:
 ```bash
-docker run --rm -it \
-  --env-file .env \
-  -e VOICE_MODE=push_to_talk \
-  --device /dev/snd \
-  -v $(pwd)/data:/app/data \
-  -v $(pwd)/logs:/app/logs \
-  exec_assistant
+docker compose run assistant python main.py
 ```
-On macOS/Windows, Docker doesn't support audio device passthrough the same
-way — run natively there instead if you want the mic/speaker loop.
+(CLI voice mode inside Docker still needs `--device /dev/snd` on Linux, or
+just run the CLI natively — see 3b.)
 
 ## Using real Google Calendar / Gmail instead of the mock backend
 
