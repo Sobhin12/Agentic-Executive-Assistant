@@ -1,7 +1,11 @@
 streamlit>=1.38.0
+fastapi>=0.115.0
+uvicorn[standard]>=0.30.0
+python-multipart>=0.0.9
+requests>=2.32.0
 openai>=1.40.0
 python-dotenv>=1.0.1
-deepgram-sdk>=3.5.0
+deepgram-sdk>=7.0.0,<8.0.0
 sounddevice>=0.4.6
 soundfile>=0.12.1
 numpy>=1.26.0

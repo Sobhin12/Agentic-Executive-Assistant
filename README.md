@@ -12,12 +12,89 @@ Built with:
 
 ## Two ways to interact
 
-1. **Streamlit web UI** (`streamlit_app.py`) — recommended. Mic input via
-   your browser (no server-side audio setup needed), voice replies play
-   back automatically in the browser, calendar sidebar, and confirmations
-   are actual **Yes / No buttons** instead of typed keywords.
-2. **CLI** (`main.py`) — text mode or native push-to-talk voice mode
-   (requires local mic/speaker access, best run outside Docker).
+Both talk to the same **FastAPI backend** — there's no logic duplicated
+between them, and this is exactly the seam a future React frontend would
+plug into as well.
+
+1. **Streamlit web UI** (`streamlit_app.py`) — pure HTTP client of the API.
+   Mic input via your browser, voice replies play back automatically,
+   calendar sidebar, and confirmations are actual **Yes / No buttons**.
+2. **CLI** (`main.py`) — talks to the agent/tools directly in-process
+   (no HTTP hop), text mode or native push-to-talk voice mode.
+
+## Architecture
+
+```
+ Streamlit UI                     FastAPI backend (api/main.py)
+ (browser mic +      ──HTTP──▶    ┌─────────────────────────┐
+  audio playback)                 │  Agent (one per session)  │
+                                   └────────────┬─────────────┘
+                                                │
+                                   ┌────────────┴─────────────┐
+                                   │     Confirmation Gate     │
+                                   │   (mutating tools only)   │
+                                   └────────────┬─────────────┘
+                                                 │
+                                   ┌────────────┴─────────────┐
+                                   │       Tool registry        │
+                                   └──────┬─────────────┬──────┘
+                                          │             │
+                                 Calendar tools     Email tools
+                                 (mock JSON or      (mock JSON or
+                                  Google Calendar)   Gmail API)
+
+                                          │
+                                   Groq LLM (tool-calling)
+```
+
+The FastAPI layer (`api/main.py`) is the one interface boundary between
+"agent logic" and "any UI." It exposes: `POST /session` (create a
+conversation), `POST /chat` (send a message), `POST /confirm` (yes/no on a
+pending action), `GET /calendar`, `POST /transcribe` (audio → text), and
+`POST /speak` (text → audio bytes). `api/session_manager.py` holds one
+`Agent` instance per session in memory — fine for personal use; swap for
+Redis if this ever needs multiple concurrent real users.
+
+Within the agent itself: **read-only tools** (`check_conflicts`,
+`list_meetings`, `search_email`, `draft_reply`) execute immediately.
+**Mutating tools** (`schedule_meeting`, `reschedule_meeting`,
+`cancel_meeting`, `send_email`) are intercepted and routed through
+`ConfirmationGate` instead — the LLM proposes the action in words, the
+*next* turn is checked for a clear yes/no by the gate itself (not by
+re-prompting the LLM), and only on a clear "yes" does the tool run. See
+`src/agent.py` and `src/confirmation.py`.
+
+## Project layout
+
+```
+.
+├── streamlit_app.py          # web UI — pure API client (recommended)
+├── main.py                   # CLI entry point (talks to agent directly, no HTTP)
+├── api/
+│   ├── main.py                # FastAPI app — the shared backend for any UI
+│   ├── schemas.py              # request/response models
+│   └── session_manager.py      # in-memory per-session Agent instances
+├── src/
+│   ├── agent.py                # core agent loop + confirmation routing
+│   ├── confirmation.py         # yes/no/unclear gate logic
+│   ├── config.py               # env var loading
+│   ├── logger.py                # console + rotating file logging
+│   ├── llm_client.py            # Groq client (OpenAI-compatible)
+│   ├── prompts.py                # system prompt
+│   ├── stt.py                    # Deepgram speech-to-text
+│   ├── tts.py                     # Deepgram text-to-speech
+│   └── tools/
+│       ├── registry.py            # tool schemas + mutating/read-only flags
+│       ├── calendar_tools.py       # mock + Google Calendar backends
+│       ├── email_tools.py           # mock + Gmail backends
+│       └── reminder_tools.py         # reminder store + background checker
+├── data/                      # JSON mock data (calendar, emails, reminders)
+├── logs/                      # rotating log files
+├── requirements.txt
+├── Dockerfile
+├── docker-compose.yml         # api + streamlit services
+└── .env.example
+```
 
 ## Features
 
@@ -30,59 +107,6 @@ Built with:
 6. **Confirmation gate** — every mutating action (book/reschedule/cancel a
    meeting, send an email) is proposed in plain language first; nothing
    executes until you say "yes" / "send it" / "book it" etc.
-
-## Architecture
-
-```
-Mic (push-to-talk) ──▶ Deepgram STT ──▶ Agent loop ──▶ Deepgram TTS ──▶ Speaker
-                                            │
-                              ┌─────────────┴─────────────┐
-                              │                            │
-                     Groq LLM (tool-calling)      Confirmation Gate
-                              │                            │
-                    ┌─────────┴─────────┐         (mutating tools only)
-                    │                   │
-             Calendar tools       Email tools
-             (mock JSON or        (mock JSON or
-              Google Calendar)     Gmail API)
-```
-
-Key design decision: **read-only tools** (`check_conflicts`, `list_meetings`,
-`search_email`, `draft_reply`) execute immediately. **Mutating tools**
-(`schedule_meeting`, `reschedule_meeting`, `cancel_meeting`, `send_email`)
-are intercepted by the agent loop and routed through `ConfirmationGate`
-instead — the LLM proposes the action in words, the *next* user turn is
-checked for a clear yes/no by the gate (not by re-prompting the LLM), and
-only on a clear "yes" does the tool actually run. See `src/agent.py` and
-`src/confirmation.py`.
-
-## Project layout
-
-```
-.
-├── streamlit_app.py          # web UI — mic input + voice playback in browser (recommended)
-├── main.py                  # CLI entry point (text mode or native push-to-talk voice mode)
-├── src/
-│   ├── agent.py              # core agent loop + confirmation routing
-│   ├── confirmation.py       # yes/no/unclear gate logic
-│   ├── config.py             # env var loading
-│   ├── logger.py             # console + rotating file logging
-│   ├── llm_client.py         # Groq client (OpenAI-compatible)
-│   ├── prompts.py            # system prompt
-│   ├── stt.py                # Deepgram speech-to-text (push-to-talk)
-│   ├── tts.py                # Deepgram text-to-speech
-│   └── tools/
-│       ├── registry.py       # tool schemas + mutating/read-only flags
-│       ├── calendar_tools.py # mock + Google Calendar backends
-│       ├── email_tools.py    # mock + Gmail backends
-│       └── reminder_tools.py # reminder store + background checker
-├── data/                     # JSON mock data (calendar, emails, reminders)
-├── logs/                     # rotating log files
-├── requirements.txt
-├── Dockerfile
-├── docker-compose.yml
-└── .env.example
-```
 
 ## Setup
 
@@ -138,9 +162,9 @@ container restarts. Because the Streamlit UI handles mic/audio in the
 browser, no `--device` audio passthrough is needed — this is the easiest
 path to voice I/O in Docker.
 
-To use the CLI inside the container instead:
+To use the CLI inside a container instead:
 ```bash
-docker compose run assistant python main.py
+docker compose run api python main.py
 ```
 (CLI voice mode inside Docker still needs `--device /dev/snd` on Linux, or
 just run the CLI natively — see 3b.)
@@ -185,6 +209,23 @@ All modules log through `src/logger.py`:
 - File: `logs/assistant.log`, rotating (5MB × 3 backups), always captures
   DEBUG level regardless of console verbosity — useful for auditing exactly
   what the agent did and when, especially around confirmations.
+
+## Building a different frontend later (e.g. React)
+
+The FastAPI backend doesn't know or care that Streamlit is calling it —
+any client that speaks HTTP works. To build a React app instead:
+1. Run the backend: `uvicorn api.main:app --reload --port 8000`
+2. Call `POST /session` once, keep the returned `session_id`
+3. Call `POST /chat` with `{session_id, message}` for each turn, check the
+   response's `pending_confirmation` field to decide whether to show a
+   confirm/cancel prompt
+4. Call `POST /confirm` with `{session_id, decision: "yes"|"no"}` when the
+   user responds to a pending confirmation
+5. Use `POST /transcribe` (multipart file upload) and `POST /speak`
+   (returns WAV bytes) for voice I/O, same as `streamlit_app.py` does
+
+No changes needed to `src/` or `api/` — `streamlit_app.py` is a reference
+implementation of an API consumer, not something the backend depends on.
 
 ## Known limitations / things to extend
 
